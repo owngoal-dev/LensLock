@@ -1,0 +1,4 @@
+# Compiled debug helper (tools/notify.m is the source).
+tools/notify
+*.o
+.DS_Store
