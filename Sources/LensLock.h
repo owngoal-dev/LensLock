@@ -40,6 +40,7 @@ NSString *LLDescribeSwipeVeto(void);
 // Nearest focus hint (FocusHint.m).
 void LLInstallFocusHooks(void);
 void LLStartFocusPolling(void);
+void LLResetFocusGracePeriod(void);
 UIView *LLCurrentFocusLockBadge(UIViewController *viewfinder);
 // Debug: -1 automatic, 0 force off, 1 force on.
 void LLDebugSetNearLimit(NSInteger state);
@@ -63,6 +64,10 @@ static inline id LLObj(id obj, SEL sel) {
 
 static inline BOOL LLBool(id obj, SEL sel) {
     return (obj != nil && [obj respondsToSelector:sel]) ? ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel) : NO;
+}
+
+static inline BOOL LLBoolObj(id obj, SEL sel, id value) {
+    return (obj != nil && [obj respondsToSelector:sel]) ? ((BOOL (*)(id, SEL, id))objc_msgSend)(obj, sel, value) : NO;
 }
 
 static inline long LLLong(id obj, SEL sel) {

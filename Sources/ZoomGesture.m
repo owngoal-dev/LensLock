@@ -13,8 +13,11 @@ static const CGFloat LLPushDamping = 0.4;            // bar travel per point of 
 static const CGFloat LLPushRecordingDamping = 0.08;   // while recording: felt, but it cannot flip
 static const CGFloat LLPushMaxOffset = 16.0;
 static const CGFloat LLPushThreshold = 28.0;          // finger travel that flips the lock
-static const CGFloat LLPushDecideDistance = 4.0;      // finger travel before the direction is decided
-static const CGFloat LLPushMaxTangent = 0.57735;      // tan(30 degrees)
+static const CGFloat LLPushDecideDistance = 6.0;      // upward travel before the push takes over
+static const CGFloat LLSidewaysDecideDistance = 8.0;  // sideways/downward travel before handing back
+static const CGFloat LLPushMaxTangent = 1.0;          // tan(45 degrees): allows natural thumb arc
+static const CGFloat LLDialHorizontalDistance = 12.0; // sideways travel required to open the zoom dial
+static const CGFloat LLLongPressSlop = 8.0;           // max drift during a press-and-hold for the dial
 static const CGFloat LLIconGap = 9.0;                 // resting icon above the bar
 static const CGFloat LLIconSize = 14.0;
 static const CGFloat LLIconRestingAlpha = 0.6;
@@ -27,8 +30,10 @@ typedef NS_ENUM(NSInteger, LLPushMode) {
 };
 
 static __weak UIView *LLPushControl;
+static __weak UIView *LLTrackingControl;
 static LLPushMode LLPushState = LLPushModeNone;
 static CGPoint LLPushStart;
+static CGPoint LLPushCurrent;
 static BOOL LLPushCrossed;
 static BOOL LLPushStartedLocked;
 static CGAffineTransform LLPushIdleTransform;
@@ -83,10 +88,10 @@ static BOOL LLPushAvailable(UIView *control) {
 // in the parent's coordinates (transforms included).
 static CGRect LLBarRect(UIView *control) {
     UIView *bar = LLObj(control, @selector(_buttonPlatter));
-    if (bar == nil || bar.hidden) {
+    if (bar == nil || bar.hidden || bar.alpha < 0.01) {
         bar = LLObj(control, @selector(_zoomButton));
     }
-    if (bar == nil || bar.hidden) {
+    if (bar == nil || bar.hidden || bar.alpha < 0.01) {
         bar = control;
     }
     return [bar convertRect:bar.bounds toView:control.superview];
@@ -99,6 +104,12 @@ static CGAffineTransform LLControlRotation(UIView *control) {
 static CGRect LLIconRestingRect(UIView *control) {
     CGRect bar = LLBarRect(control);
     return CGRectMake(CGRectGetMidX(bar) - LLIconSize / 2, CGRectGetMinY(bar) - LLIconGap - LLIconSize, LLIconSize, LLIconSize);
+}
+
+static void LLPlaceView(UIView *view, CGRect rect, CGAffineTransform transform) {
+    view.bounds = CGRectMake(0, 0, CGRectGetWidth(rect), CGRectGetHeight(rect));
+    view.center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+    view.transform = transform;
 }
 
 static UIImage *LLLockSymbol(BOOL locked) {
@@ -156,7 +167,7 @@ static void LLApplyIdleIcon(BOOL animated) {
         [old removeFromSuperview];
         LLIconOwner = control;
     }
-    BOOL visible = LLDeviceSwitchable && control.window != nil && !control.hidden && control.alpha > 0.01;
+    BOOL visible = LLDeviceSwitchable && control.window != nil && !control.hidden && control.alpha > 0.01 && !LLZoomDialShowing(control);
     UIImageView *icon = LLLockIcon(control, visible);
     if (icon == nil) {
         return;
@@ -174,7 +185,7 @@ static void LLApplyIdleIcon(BOOL animated) {
     CGAffineTransform rotation = LLControlRotation(control);
     if (LLLensLocked) {
         LLSetIconLocked(icon, YES, animated);
-        void (^apply)(void) = ^{ icon.frame = resting; icon.transform = rotation; icon.alpha = LLIconRestingAlpha; };
+        void (^apply)(void) = ^{ LLPlaceView(icon, resting, rotation); icon.alpha = LLIconRestingAlpha; };
         if (animated) {
             [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
         } else {
@@ -185,7 +196,7 @@ static void LLApplyIdleIcon(BOOL animated) {
     if (icon.alpha > 0.01 && LLIconShowsLocked) {
         LLSetIconLocked(icon, NO, animated);
     }
-    void (^fade)(void) = ^{ icon.frame = resting; icon.transform = rotation; icon.alpha = 0; };
+    void (^fade)(void) = ^{ LLPlaceView(icon, resting, rotation); icon.alpha = 0; };
     if (animated && icon.alpha > 0.01) {
         [UIView animateWithDuration:0.35 delay:0.2 options:UIViewAnimationOptionBeginFromCurrentState animations:fade completion:nil];
     } else {
@@ -238,8 +249,7 @@ static void LLUpdatePush(UIView *control, CGFloat travel) {
         alpha = progress;
         resting.origin.y += (1 - progress) * (CGRectGetHeight(LLBarRect(control)) / 2 + LLIconSize / 2);
     }
-    icon.frame = resting;
-    icon.transform = CGAffineTransformConcat(LLControlRotation(control), CGAffineTransformMakeScale(scale, scale));
+    LLPlaceView(icon, resting, CGAffineTransformConcat(LLControlRotation(control), CGAffineTransformMakeScale(scale, scale)));
     icon.alpha = alpha;
 }
 
@@ -266,12 +276,12 @@ static void LLPushEnded(UIView *control, BOOL cancelled) {
                          control.transform = LLPushIdleTransform;
                          if (icon != nil) {
                              LLSetIconLocked(icon, LLLensLocked, YES);
-                             icon.frame = LLIconRestingRect(control);
-                             icon.transform = LLControlRotation(control);
+                             LLPlaceView(icon, LLIconRestingRect(control), LLControlRotation(control));
                              icon.alpha = LLLensLocked ? LLIconRestingAlpha : 0;
                          }
                      }
                      completion:^(BOOL finished) {
+                         (void)finished;
                          LLPushAnimatingBack = NO;
                          LLApplyIdleIcon(NO);
                      }];
@@ -291,15 +301,24 @@ static void (*OriginalZoomSetOrientation)(id, SEL, long, BOOL);
 
 static BOOL HookedBeginTracking(UIView *self, SEL _cmd, UITouch *touch, UIEvent *event) {
     LLInstallSwipeVeto(LLViewfinder);
-    BOOL tracking = OriginalBeginTracking(self, _cmd, touch, event);
+    BOOL dialShowing = LLZoomDialShowing(self);
+    BOOL available = !dialShowing && LLPushAvailable(self);
+    LLPushStart = [touch locationInView:self.superview ?: self];
+    LLPushCurrent = LLPushStart;
     LLPushState = LLPushModeNone;
-    BOOL available = LLPushAvailable(self);
+    LLPushControl = nil;
+    LLTrackingControl = nil;
+    BOOL tracking = OriginalBeginTracking(self, _cmd, touch, event);
     os_log_debug(LLLog(), "push begin tracking %d available %d dial %d switchable %d drawer %d",
-                 tracking, available, LLZoomDialShowing(self), LLDeviceSwitchable, LLDrawerOpen());
+                 tracking, available, dialShowing, LLDeviceSwitchable, LLDrawerOpen());
+#if APELIN_CONFIGURATION_DEBUG
+    LLDebugTrace(@"push begin tracking %d available %d dial %d expanded %d",
+                 tracking, available, dialShowing, LLBool(self, @selector(isPlatterExpanded)));
+#endif
     if (tracking && available) {
         LLPushControl = self;
+        LLTrackingControl = self;
         LLPushState = LLPushModePending;
-        LLPushStart = [touch locationInView:self.superview ?: self];
         LLPushCrossed = NO;
         LLPushStartedLocked = LLLensLocked;
         LLPushIdleTransform = self.transform;
@@ -308,21 +327,33 @@ static BOOL HookedBeginTracking(UIView *self, SEL _cmd, UITouch *touch, UIEvent 
 }
 
 static BOOL HookedContinueTracking(UIView *self, SEL _cmd, UITouch *touch, UIEvent *event) {
+    if (self == LLTrackingControl) {
+        LLPushCurrent = [touch locationInView:self.superview ?: self];
+    }
     if (self == LLPushControl && (LLPushState == LLPushModePending || LLPushState == LLPushModeActive)) {
         CGPoint point = [touch locationInView:self.superview ?: self];
+        LLPushCurrent = point;
         CGFloat up = LLPushStart.y - point.y;
         CGFloat sideways = point.x - LLPushStart.x;
         if (LLPushState == LLPushModePending) {
-            if (up > LLPushDecideDistance && fabs(sideways) <= up * LLPushMaxTangent) {
+            if (up >= LLPushDecideDistance && fabs(sideways) <= up * LLPushMaxTangent) {
                 LLPushState = LLPushAvailable(self) ? LLPushModeActive : LLPushModeNone;
+                if (LLPushState == LLPushModeActive) {
+                    LLCall(self, @selector(_cancelDelayedZoomDialVisibilityChange));
+                    LLCallObj(self, @selector(_setHighlightedZoomButton:), nil);
+                }
                 os_log(LLLog(), "push decided %ld dial %d", (long)LLPushState, LLZoomDialShowing(self));
-            } else if (fabs(sideways) > LLPushDecideDistance || up < -LLPushDecideDistance) {
+#if APELIN_CONFIGURATION_DEBUG
+                LLDebugTrace(@"push decided %ld dial %d up %.1f sideways %.1f", (long)LLPushState, LLZoomDialShowing(self), up, sideways);
+#endif
+            } else if (up < -LLSidewaysDecideDistance || (fabs(sideways) >= LLSidewaysDecideDistance && fabs(sideways) > up * LLPushMaxTangent)) {
                 LLPushState = LLPushModePassthrough;
+#if APELIN_CONFIGURATION_DEBUG
+                LLDebugTrace(@"push passthrough up %.1f sideways %.1f dial %d", up, sideways, LLZoomDialShowing(self));
+#endif
             } else {
-                // Undecided: the camera's tracking is held back, so its own
-                // swipe-up reveal of the zoom dial cannot start under a push
-                // that is still being told apart from a sideways drag. A press
-                // without movement still reaches the camera's long-press path.
+                // Undecided: keep the touch out of CameraUI's tracking so its
+                // upward-drag reveal cannot fire while direction is still forming.
                 return YES;
             }
         }
@@ -331,10 +362,20 @@ static BOOL HookedContinueTracking(UIView *self, SEL _cmd, UITouch *touch, UIEve
             return YES;
         }
     }
+    if (self == LLTrackingControl && LLPushState == LLPushModePassthrough && !LLZoomDialShowing(self)) {
+        CGFloat up = LLPushStart.y - LLPushCurrent.y;
+        CGFloat sideways = LLPushCurrent.x - LLPushStart.x;
+        // CameraUI's continueTracking opens and scrubs the dial on dy < -13 pt
+        // as well as |dx| > 15 pt; feed it only genuine horizontal movement.
+        if (fabs(sideways) <= fabs(up)) {
+            return YES;
+        }
+    }
     return OriginalContinueTracking(self, _cmd, touch, event);
 }
 
 static void HookedEndTracking(UIView *self, SEL _cmd, UITouch *touch, UIEvent *event) {
+    LLTrackingControl = nil;
     if (self == LLPushControl && LLPushState == LLPushModeActive) {
         // Not the camera's end-of-touch: that would count as a tap on the button.
         LLPushEnded(self, NO);
@@ -347,6 +388,7 @@ static void HookedEndTracking(UIView *self, SEL _cmd, UITouch *touch, UIEvent *e
 }
 
 static void HookedCancelTracking(UIView *self, SEL _cmd, UIEvent *event) {
+    LLTrackingControl = nil;
     if (self == LLPushControl && LLPushState == LLPushModeActive) {
         LLPushEnded(self, YES);
     }
@@ -355,24 +397,76 @@ static void HookedCancelTracking(UIView *self, SEL _cmd, UIEvent *event) {
     OriginalCancelTracking(self, _cmd, event);
 }
 
-// The dial may not appear under a push in progress: only a sideways drag or a
-// press and hold opens it, so the two gestures never both fire.
+// Only a sideways drag or a press-and-hold may open the zoom dial while a touch
+// is being tracked from the closed zoom bar; any upward push is reserved for
+// flipping the lens lock.
+static BOOL LLVetoDialReveal(UIView *control, BOOL show) {
+    if (!show || control == nil || control != LLTrackingControl) {
+        return NO;
+    }
+    if (LLPushState == LLPushModeActive) {
+        return YES;
+    }
+    CGFloat up = LLPushStart.y - LLPushCurrent.y;
+    CGFloat sideways = LLPushCurrent.x - LLPushStart.x;
+    CGFloat distance = hypot(sideways, up);
+    BOOL longPress = (LLPushState == LLPushModePending && distance <= LLLongPressSlop);
+    BOOL horizontalDrag = (fabs(sideways) >= LLDialHorizontalDistance && fabs(sideways) > fabs(up));
+    if (longPress || horizontalDrag) {
+        LLPushState = LLPushModePassthrough;
+        LLTrackingControl = nil;
+        return NO;
+    }
+    return YES;
+}
+
 static void (*OriginalZoomShowDial)(id, SEL, BOOL, long);
 static void (*OriginalZoomShowDialDelayed)(id, SEL, BOOL, long, double);
+static void (*OriginalZoomShowDialPlain)(id, SEL, BOOL);
+static void (*OriginalZoomShowDialPublic)(id, SEL, BOOL, long);
 
-static void HookedZoomShowDial(id self, SEL _cmd, BOOL show, long duration) {
-    if (show && self == LLPushControl && LLPushState == LLPushModeActive) {
-        os_log(LLLog(), "zoom dial reveal refused during push");
+static void HookedZoomShowDial(UIView *self, SEL _cmd, BOOL show, long duration) {
+#if APELIN_CONFIGURATION_DEBUG
+    LLDebugTrace(@"zoom dial _setShouldShowZoomDial %d duration %ld state %ld", show, duration, (long)LLPushState);
+#endif
+    if (LLVetoDialReveal(self, show)) {
+        os_log(LLLog(), "zoom dial reveal refused (state %ld)", (long)LLPushState);
         return;
     }
     OriginalZoomShowDial(self, _cmd, show, duration);
+    LLRefreshZoomLockIndicators(duration > 0);
 }
 
-static void HookedZoomShowDialDelayed(id self, SEL _cmd, BOOL show, long duration, double delay) {
+static void HookedZoomShowDialDelayed(UIView *self, SEL _cmd, BOOL show, long duration, double delay) {
+#if APELIN_CONFIGURATION_DEBUG
+    LLDebugTrace(@"zoom dial _setShouldShowZoomDial %d duration %ld delay %.2f state %ld", show, duration, delay, (long)LLPushState);
+#endif
     if (show && self == LLPushControl && LLPushState == LLPushModeActive) {
         return;
     }
     OriginalZoomShowDialDelayed(self, _cmd, show, duration, delay);
+}
+
+static void HookedZoomShowDialPlain(UIView *self, SEL _cmd, BOOL show) {
+#if APELIN_CONFIGURATION_DEBUG
+    LLDebugTrace(@"zoom dial _setShouldShowZoomDial %d state %ld", show, (long)LLPushState);
+#endif
+    if (LLVetoDialReveal(self, show)) {
+        return;
+    }
+    OriginalZoomShowDialPlain(self, _cmd, show);
+    LLRefreshZoomLockIndicators(NO);
+}
+
+static void HookedZoomShowDialPublic(UIView *self, SEL _cmd, BOOL show, long duration) {
+#if APELIN_CONFIGURATION_DEBUG
+    LLDebugTrace(@"zoom dial setShouldShowZoomDial %d duration %ld state %ld", show, duration, (long)LLPushState);
+#endif
+    if (LLVetoDialReveal(self, show)) {
+        return;
+    }
+    OriginalZoomShowDialPublic(self, _cmd, show, duration);
+    LLRefreshZoomLockIndicators(duration > 0);
 }
 
 static void HookedZoomLayout(UIView *self, SEL _cmd) {
@@ -380,8 +474,7 @@ static void HookedZoomLayout(UIView *self, SEL _cmd) {
     if (!(self == LLPushControl && LLPushState == LLPushModeActive) && !LLPushAnimatingBack) {
         UIImageView *icon = LLLockIcon(self, NO);
         if (icon != nil && icon.alpha > 0.01) {
-            icon.frame = LLIconRestingRect(self);
-            icon.transform = LLControlRotation(self);
+            LLPlaceView(icon, LLIconRestingRect(self), LLControlRotation(self));
         }
     }
 }
@@ -505,28 +598,30 @@ NSString *LLLocalized(NSString *chinese, NSString *english) {
     return [language hasPrefix:@"zh"] ? chinese : english;
 }
 
-// Copies the look of the system's AE/AF lock badge onto a fresh badge.
-static void LLStyleBadge(id badge, id model) {
-    unsigned long fontStyle = (unsigned long)LLLong(model, @selector(fontStyle));
+// Matches the font and appearance of the camera's own badge tray.
+static void LLStyleBadge(id badge, id model, id trayOrFullscreen) {
+    unsigned long fontStyle = model != nil
+        ? (unsigned long)LLLong(model, @selector(fontStyle))
+        : (unsigned long)LLLong(trayOrFullscreen, @selector(_badgeFontStyle));
     id category = LLObj(model, @selector(contentSizeCategory)) ?: UITraitCollection.currentTraitCollection.preferredContentSizeCategory;
-    id attributes = LLObj(model, @selector(_textAttributes));
-    id fill = LLObj(model, @selector(_fillColor)) ?: UIColor.systemYellowColor;
-    id content = LLObj(model, @selector(_contentColor)) ?: UIColor.blackColor;
     ((void (*)(id, SEL, unsigned long))objc_msgSend)(badge, @selector(setFontStyle:), fontStyle);
     LLCallObj(badge, @selector(setContentSizeCategory:), category);
-    LLCallObj(badge, @selector(_setFillColor:), fill);
-    LLCallObj(badge, @selector(_setContentColor:), content);
     if (model != nil) {
+        LLCallObj(badge, @selector(_setFillColor:), LLObj(model, @selector(_fillColor)));
+        LLCallObj(badge, @selector(_setContentColor:), LLObj(model, @selector(_contentColor)));
         double radius = ((double (*)(id, SEL))objc_msgSend)(model, @selector(_fillCornerRadius));
         ((void (*)(id, SEL, double))objc_msgSend)(badge, @selector(_setFillCornerRadius:), radius);
         UIEdgeInsets insets = ((UIEdgeInsets (*)(id, SEL))objc_msgSend)(model, @selector(_textInsets));
         ((void (*)(id, SEL, UIEdgeInsets))objc_msgSend)(badge, @selector(_setTextInsets:), insets);
     }
+    id attributes = LLObj(model, @selector(_textAttributes));
     if (attributes == nil) {
         Class textClass = objc_getClass("CEKBadgeTextView");
         attributes = ((id (*)(Class, SEL, id, unsigned long))objc_msgSend)(textClass, @selector(_textAttributesForContentSize:fontStyle:), category, fontStyle);
     }
-    LLCallObj(badge, @selector(_setTextAttributes:), attributes);
+    if (attributes != nil) {
+        LLCallObj(badge, @selector(_setTextAttributes:), attributes);
+    }
 }
 
 // A capsule like the camera's own badges, centred at the top of the
@@ -548,8 +643,9 @@ void LLShowToast(NSString *text) {
     [previous.layer removeAllAnimations];
     [previous removeFromSuperview];
 
+    id tray = LLObj(fullscreen, @selector(badgeTray));
     id badge = [[objc_getClass("CAMFocusLockBadge") alloc] initWithFrame:CGRectZero];
-    LLStyleBadge(badge, LLObj(LLViewfinder, @selector(_focusAndExposureLockBadge)));
+    LLStyleBadge(badge, LLCurrentFocusLockBadge(LLViewfinder), tray ?: fullscreen);
     LLCallObj(badge, @selector(_setText:), text);
     LLCall(badge, @selector(invalidateIntrinsicContentSize));
     CGSize size = ((CGSize (*)(id, SEL, CGSize))objc_msgSend)(badge, @selector(sizeThatFits:), CGSizeMake(400, 200));
@@ -560,15 +656,30 @@ void LLShowToast(NSString *text) {
         size = CGSizeMake(140, 28);
     }
 
-    CGFloat top = 70;
-    id tray = LLObj(fullscreen, @selector(badgeTray));
+    long orientation = LLLong(LLZoomControl(), @selector(orientation));
+    CGPoint center = CGPointMake(CGRectGetMidX(parent.bounds), 70 + size.height / 2);
     if (tray != nil) {
         CGRect trayRect = [(UIView *)tray convertRect:[(UIView *)tray bounds] toView:parent];
-        top = LLLong(tray, @selector(visibleBadges)) ? CGRectGetMaxY(trayRect) + 6 : CGRectGetMinY(trayRect);
+        CGFloat step = LLLong(tray, @selector(visibleBadges)) ? (size.height + 8) : 0;
+        switch (orientation) {
+            case 2:
+                center = CGPointMake(CGRectGetMidX(parent.bounds), CGRectGetMaxY(trayRect) - size.height / 2 - step);
+                break;
+            case 3:
+                center = CGPointMake(CGRectGetMidX(trayRect) - step, CGRectGetMidY(trayRect));
+                break;
+            case 4:
+                center = CGPointMake(CGRectGetMidX(trayRect) + step, CGRectGetMidY(trayRect));
+                break;
+            default:
+                center = CGPointMake(CGRectGetMidX(parent.bounds), CGRectGetMinY(trayRect) + size.height / 2 + step);
+                break;
+        }
     }
     UIView *view = badge;
-    view.frame = CGRectMake(CGRectGetMidX(parent.bounds) - size.width / 2, top, size.width, size.height);
-    view.transform = LLRotationForOrientation(LLLong(LLZoomControl(), @selector(orientation)));
+    view.bounds = CGRectMake(0, 0, size.width, size.height);
+    view.center = center;
+    view.transform = LLRotationForOrientation(orientation);
     view.userInteractionEnabled = NO;
     view.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
     [parent addSubview:view];
@@ -577,9 +688,11 @@ void LLShowToast(NSString *text) {
     [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
         view.alpha = 1;
     } completion:^(BOOL finished) {
+        (void)finished;
         [UIView animateWithDuration:0.3 delay:1.0 options:0 animations:^{
             view.alpha = 0;
         } completion:^(BOOL done) {
+            (void)done;
             [view removeFromSuperview];
         }];
     }];
@@ -606,6 +719,8 @@ void LLInstallZoomHooks(void) {
     LLHook(zoom, @selector(cancelTrackingWithEvent:), (IMP)HookedCancelTracking, (IMP *)&OriginalCancelTracking);
     LLHook(zoom, @selector(_setShouldShowZoomDial:animationDuration:), (IMP)HookedZoomShowDial, (IMP *)&OriginalZoomShowDial);
     LLHook(zoom, @selector(_setShouldShowZoomDial:animationDuration:afterDelay:), (IMP)HookedZoomShowDialDelayed, (IMP *)&OriginalZoomShowDialDelayed);
+    LLHook(zoom, @selector(_setShouldShowZoomDial:), (IMP)HookedZoomShowDialPlain, (IMP *)&OriginalZoomShowDialPlain);
+    LLHook(zoom, @selector(setShouldShowZoomDial:animationDuration:), (IMP)HookedZoomShowDialPublic, (IMP *)&OriginalZoomShowDialPublic);
     LLHook(zoom, @selector(layoutSubviews), (IMP)HookedZoomLayout, (IMP *)&OriginalZoomLayout);
     LLHook(zoom, @selector(setOrientation:animated:), (IMP)HookedZoomSetOrientation, (IMP *)&OriginalZoomSetOrientation);
 

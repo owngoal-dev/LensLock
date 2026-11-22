@@ -4,161 +4,160 @@
 // camera device (0.0 at the active lens's closest focusing distance, 1.0 at
 // infinity) and each lens's minimumFocusDistance. The active lens has reached
 // its limit (20 mm ultra wide, 200 mm wide, 600 mm telephoto on this device)
-// when autofocus has settled and lensPosition sits at 0. While that holds, the
-// focus lock badge shows our text instead of the system's, through the badge
-// tray's own visibility mask, so it is laid out like any other badge; recording
-// suspends the hint.
+// when autofocus has settled and lensPosition sits at 0.
+//
+// CameraUI creates and shows CAMFocusLockBadge inside CAMBadgeTray only when
+// -[CAMViewfinderViewController _shouldHideFocusAndExposureLockBadgeForGraphConfiguration:]
+// returns NO. While the active lens rests at its near stop and the user has not
+// locked AE/AF, that predicate returns NO so CameraUI creates, embeds, lays out
+// and animates its own badge, and -[CAMFocusLockBadge _updateText] supplies our
+// warning text; recording or a real AE/AF lock takes precedence.
 #import "LensLock.h"
 
-static const float LLLensLimitPosition = 0.03;           // lensPosition at or below this is the near stop
-static const CFTimeInterval LLLimitHold = 0.6;           // seconds the lens must rest at the stop
-static const CFTimeInterval LLFocusPollInterval = 0.25;
+static const float LLLensLimitPosition = 0.03f;          // lensPosition at or below this is the near stop
+static const CFTimeInterval LLLimitHold = 0.5;           // seconds the lens must rest at the stop
+static const CFTimeInterval LLFocusPollInterval = 0.15;
+static const CFTimeInterval LLStartupGrace = 1.2;        // lets initial AF settle on launch/foreground
 
 static BOOL LLNearLimit;            // the active lens rests at its near stop
-static BOOL LLNearLimitShown;       // the badge carries our text
+static BOOL LLNearLimitShown;       // the badge currently carries our text
+static BOOL LLPreparingNearHint;    // inside a badge update that may create the badge for us
 static NSInteger LLNearLimitOverride = -1;   // -1 automatic, 0 forced off, 1 forced on (debug)
-static __weak UIView *LLNearBadge;  // the badge we took over
-static unsigned long LLNearBadgeBit;
+static __weak UIView *LLNearBadge;
 static CFTimeInterval LLLimitSince;
+static CFTimeInterval LLFocusGraceUntil;
 static NSTimer *LLFocusTimer;
 
-static long (*OriginalBadgeType)(id, SEL);
+static BOOL (*OriginalShouldHideFocusBadge)(id, SEL, id);
+static void (*OriginalUpdateFocusBadge)(id, SEL, BOOL);
+static void (*OriginalUpdateBadgeVisibility)(id, SEL, BOOL);
+static void (*OriginalBadgeUpdateText)(id, SEL);
 
-#pragma mark - Badge tray
+#pragma mark - Badge queries
 
 static id LLBadgeTray(UIViewController *viewfinder) {
     return LLObj(LLObj(viewfinder, @selector(_fullscreenViewfinder)), @selector(badgeTray));
 }
 
 UIView *LLCurrentFocusLockBadge(UIViewController *viewfinder) {
-    UIView *badge = LLObj(viewfinder, @selector(_focusAndExposureLockBadge));
+    UIView *badge = LLObj(LLBadgeTray(viewfinder), @selector(focusLockBadge));
     if (badge == nil) {
-        badge = LLObj(LLObj(LLObj(viewfinder, @selector(_fullscreenViewfinder)), @selector(badgeTray)), @selector(focusLockBadge));
+        badge = LLObj(viewfinder, @selector(_focusAndExposureLockBadge));
     }
     return badge;
 }
 
-// The tray shows badges through a bitmask of badge types; a badge's bit is the
-// key it is stored under in the tray's badge map.
-static unsigned long LLBitForBadge(id tray, UIView *badge) {
-    NSDictionary *map = LLObj(tray, @selector(_badgeMap));
-    for (id key in map) {
-        if (map[key] == badge) {
-            return [key unsignedLongValue];
-        }
-    }
-    return 0;
+static BOOL LLSystemFocusBadgeActive(UIViewController *viewfinder) {
+    id preview = LLObj(viewfinder, @selector(_previewViewController));
+    return LLBool(preview, @selector(isFocusLockedByUser))
+        || LLBool(preview, @selector(isExposureLockedByUser))
+        || LLBool(preview, @selector(isFocusLockedOnCinematicSubject))
+        || LLBool(preview, @selector(isFocusAndExposureExternallyLocked));
 }
 
-static void LLTrayShowBit(id tray, unsigned long bit, BOOL on, BOOL animated) {
-    unsigned long visible = (unsigned long)LLLong(tray, @selector(visibleBadges));
-    unsigned long wanted = on ? (visible | bit) : (visible & ~bit);
-    if (wanted != visible) {
-        ((void (*)(id, SEL, unsigned long, BOOL))objc_msgSend)(tray, @selector(setVisibleBadges:animated:), wanted, animated);
+static BOOL LLWantNearHint(UIViewController *viewfinder, id graphConfiguration) {
+    if (!LLNearLimit || viewfinder == nil) {
+        return NO;
     }
+    if (LLSystemFocusBadgeActive(viewfinder) || LLBool(viewfinder, @selector(isRecording))) {
+        return NO;
+    }
+    if (LLBool(viewfinder, @selector(_isTransitioningToCreativeCamera))) {
+        return NO;
+    }
+    if (graphConfiguration != nil && LLBoolObj(viewfinder, @selector(_shouldHideBadgesForGraphConfiguration:), graphConfiguration)) {
+        return NO;
+    }
+    return YES;
 }
-
-static void HookedBadgeUpdateText(UIView *self, SEL _cmd);
 
 static NSString *LLNearBadgeText(void) {
     return LLLocalized(@"过近，可能失焦", @"May be out of focus");
 }
 
-// Runs after the camera has rendered the badge for its own state.
-static void LLApplyNearBadge(UIViewController *viewfinder, BOOL animated) {
+static void LLSyncNearBadge(UIViewController *viewfinder) {
+    id graphConfig = LLObj(viewfinder, @selector(_currentGraphConfiguration));
+    BOOL want = LLWantNearHint(viewfinder, graphConfig);
     UIView *badge = LLCurrentFocusLockBadge(viewfinder);
-    id tray = LLBadgeTray(viewfinder);
-    BOOL systemShowing = OriginalBadgeType != NULL && OriginalBadgeType(viewfinder, @selector(_focusAndExposureLockBadgeTypeForCurrentState)) != 0;
-    BOOL want = LLNearLimit && !systemShowing && badge != nil && !LLBool(viewfinder, @selector(isRecording));
-    if (want) {
-        if (!LLNearLimitShown) {
-            LLNearLimitShown = YES;
-            LLNearBadge = badge;
-            if (tray != nil && LLNearBadgeBit == 0) {
-                LLNearBadgeBit = LLBitForBadge(tray, badge);
-            }
-            os_log(LLLog(), "focus hint shown (badge bit %lu)", LLNearBadgeBit);
-        }
-        if (tray != nil && LLNearBadgeBit != 0) {
-            LLTrayShowBit(tray, LLNearBadgeBit, YES, animated);
-        } else {
-            // No tray bit known: show it where it is.
-            badge.hidden = NO;
-            [UIView animateWithDuration:(animated ? 0.2 : 0) animations:^{ badge.alpha = 1; }];
-        }
-        HookedBadgeUpdateText(badge, @selector(_updateText));
+    BOOL wasShown = LLNearLimitShown;
+    BOOL changed = (want != wasShown) || (want && badge != nil && LLNearBadge != badge);
+    LLNearLimitShown = want && (badge != nil);
+    LLNearBadge = LLNearLimitShown ? badge : nil;
+    if (badge != nil && (LLNearLimitShown || changed)) {
+        ((void (*)(id, SEL))objc_msgSend)(badge, @selector(_updateText));
         LLCall(badge, @selector(invalidateIntrinsicContentSize));
+        id tray = LLBadgeTray(viewfinder);
         if (tray != nil) {
             LLCallObj(tray, @selector(badgeViewDidChangeIntrinsicContentSize:), badge);
         }
-        return;
     }
-    if (LLNearLimitShown) {
-        LLNearLimitShown = NO;
-        os_log(LLLog(), "focus hint hidden (system badge %d)", systemShowing);
-        if (!systemShowing) {
-            if (tray != nil && LLNearBadgeBit != 0) {
-                LLTrayShowBit(tray, LLNearBadgeBit, NO, animated);
-            } else {
-                [UIView animateWithDuration:(animated ? 0.2 : 0) animations:^{ badge.alpha = 0; }];
-            }
-        }
-        // Back to the system's text for whatever it shows next.
-        ((void (*)(id, SEL))objc_msgSend)(badge, @selector(_updateText));
+    if (LLNearLimitShown && !wasShown) {
+        os_log(LLLog(), "focus hint shown");
+    } else if (!LLNearLimitShown && wasShown) {
+        os_log(LLLog(), "focus hint hidden");
     }
+#if APELIN_CONFIGURATION_DEBUG
+    if (changed) {
+        id tray = LLBadgeTray(viewfinder);
+        LLDebugTrace(@"focus badge sync: near %d want %d shown %d badge %@ alpha %.2f visible %lu text %@",
+                     LLNearLimit, want, LLNearLimitShown, badge ? @"yes" : @"nil",
+                     badge ? badge.alpha : -1.0, (unsigned long)LLLong(tray, @selector(visibleBadges)),
+                     LLObj(badge, @selector(_text)) ?: @"-");
+    }
+#endif
 }
 
-static void (*OriginalUpdateFocusBadge)(id, SEL, BOOL);
+#pragma mark - Hooks
+
+static BOOL HookedShouldHideFocusBadge(UIViewController *self, SEL _cmd, id graphConfiguration) {
+    BOOL hide = OriginalShouldHideFocusBadge(self, _cmd, graphConfiguration);
+    if (!hide) {
+        return NO;
+    }
+    if (LLWantNearHint(self, graphConfiguration)) {
+        return NO;
+    }
+    return YES;
+}
 
 static void HookedUpdateFocusBadge(UIViewController *self, SEL _cmd, BOOL animated) {
-    // Let the system render its own state first; ours is applied on top.
-    LLNearLimitShown = NO;
-    OriginalUpdateFocusBadge(self, _cmd, animated);
-    LLApplyNearBadge(self, animated);
-}
-
-// The camera makes the badge only the first time it has something to say, so
-// while the lens rests at its near stop the state reads as a full AE/AF lock:
-// the camera then creates, lays out and shows its own badge, whose text ours
-// replaces (HookedBadgeUpdateText). The type is only a key for that text; it
-// is replaced before the badge is seen.
-static const long LLNearBadgeType = 3;
-static long (*OriginalBadgeType)(id, SEL);
-
-static long HookedBadgeType(id self, SEL _cmd) {
-    long type = OriginalBadgeType(self, _cmd);
-    if (type == 0 && LLNearLimit) {
-        return LLNearBadgeType;
+    id graphConfig = LLObj(self, @selector(_currentGraphConfiguration));
+    BOOL want = LLWantNearHint(self, graphConfig);
+    if (!want) {
+        LLNearLimitShown = NO;
+        LLNearBadge = nil;
+    } else if (LLBadgeTray(self) == nil && LLCurrentFocusLockBadge(self) == nil) {
+        LLCall(self, @selector(_createFocusAndExposureLockBadgeIfNecessary));
     }
-    return type;
+    LLPreparingNearHint = want;
+    OriginalUpdateFocusBadge(self, _cmd, animated);
+    LLPreparingNearHint = NO;
+    LLSyncNearBadge(self);
 }
 
-static void (*OriginalBadgeUpdateText)(id, SEL);
+static void HookedUpdateBadgeVisibility(UIViewController *self, SEL _cmd, BOOL animated) {
+    id graphConfig = LLObj(self, @selector(_currentGraphConfiguration));
+    BOOL want = LLWantNearHint(self, graphConfig);
+    if (!want) {
+        LLNearLimitShown = NO;
+        LLNearBadge = nil;
+    }
+    LLPreparingNearHint = want;
+    OriginalUpdateBadgeVisibility(self, _cmd, animated);
+    LLPreparingNearHint = NO;
+    LLSyncNearBadge(self);
+}
 
 static void HookedBadgeUpdateText(UIView *self, SEL _cmd) {
-    if (LLNearLimitShown && self == LLNearBadge) {
+    UIView *viewfinderBadge = LLCurrentFocusLockBadge(LLViewfinder);
+    BOOL isViewfinderBadge = (self == LLNearBadge)
+        || (LLNearLimitShown && self == viewfinderBadge)
+        || (LLPreparingNearHint && (viewfinderBadge == nil || self == viewfinderBadge));
+    if (isViewfinderBadge && (LLNearLimitShown || LLPreparingNearHint)) {
         LLCallObj(self, @selector(_setText:), LLNearBadgeText());
         return;
     }
     OriginalBadgeUpdateText(self, _cmd);
-}
-
-// Other badges coming and going must not drop our bit.
-static void (*OriginalTraySetVisible)(id, SEL, unsigned long);
-static void (*OriginalTraySetVisibleAnimated)(id, SEL, unsigned long, BOOL);
-
-static void HookedTraySetVisible(id self, SEL _cmd, unsigned long visible) {
-    if (LLNearLimitShown && LLNearBadgeBit != 0) {
-        visible |= LLNearBadgeBit;
-    }
-    OriginalTraySetVisible(self, _cmd, visible);
-}
-
-static void HookedTraySetVisibleAnimated(id self, SEL _cmd, unsigned long visible, BOOL animated) {
-    if (LLNearLimitShown && LLNearBadgeBit != 0) {
-        visible |= LLNearBadgeBit;
-    }
-    OriginalTraySetVisibleAnimated(self, _cmd, visible, animated);
 }
 
 #pragma mark - Polling the lens
@@ -201,29 +200,33 @@ static void LLFocusTick(void) {
     BOOL limited = NO;
     float position = -1;
     BOOL adjusting = NO;
-    if (virtualDevice != nil && !LLBool(viewfinder, @selector(isRecording))) {
+    BOOL recording = LLBool(viewfinder, @selector(isRecording));
+    if (virtualDevice != nil && !recording) {
         position = virtualDevice.lensPosition;
         adjusting = virtualDevice.isAdjustingFocus;
         limited = position <= LLLensLimitPosition && !adjusting;
     }
 #if APELIN_CONFIGURATION_DEBUG
-// Debug builds: every change of the lens position or AF state is traced, so a
-// hunt can be read back after the fact.
-static float lastPosition = -2;
-static BOOL lastAdjusting = NO;
-static BOOL lastValid = NO;
-BOOL valid = device != nil;
-if (valid != lastValid || fabsf(position - lastPosition) > 0.01 || adjusting != lastAdjusting) {
-    lastPosition = position;
-    lastAdjusting = adjusting;
-    lastValid = valid;
-    os_log(LLLog(), "focus tick %{public}@ position %.3f adjusting %d minDistance %ld",
-           device.deviceType ?: @"-", position, adjusting, device ? LLLong(device, @selector(minimumFocusDistance)) : 0L);
-    LLDebugTrace(@"tick %@ pos %.3f adj %d zoom %.2f recording %d", device.deviceType ?: @"-", position, adjusting,
-                 virtualDevice.videoZoomFactor, LLBool(viewfinder, @selector(isRecording)));
-}
+    static float lastPosition = -2;
+    static BOOL lastAdjusting = NO;
+    static BOOL lastValid = NO;
+    BOOL valid = device != nil;
+    if (valid != lastValid || fabsf(position - lastPosition) > 0.01f || adjusting != lastAdjusting) {
+        lastPosition = position;
+        lastAdjusting = adjusting;
+        lastValid = valid;
+        os_log(LLLog(), "focus tick %{public}@ position %.3f adjusting %d minDistance %ld",
+               device.deviceType ?: @"-", position, adjusting, device ? LLLong(device, @selector(minimumFocusDistance)) : 0L);
+        LLDebugTrace(@"tick %@ pos %.3f adj %d zoom %.2f recording %d", device.deviceType ?: @"-", position, adjusting,
+                     virtualDevice.videoZoomFactor, recording);
+    }
 #endif
     CFTimeInterval now = CACurrentMediaTime();
+    if (recording || now < LLFocusGraceUntil) {
+        LLLimitSince = 0;
+        LLSetNearLimit(NO, device, position);
+        return;
+    }
     if (limited) {
         if (LLLimitSince == 0) {
             LLLimitSince = now;
@@ -234,6 +237,11 @@ if (valid != lastValid || fabsf(position - lastPosition) > 0.01 || adjusting != 
     LLSetNearLimit(limited && (now - LLLimitSince) >= LLLimitHold, device, position);
 }
 
+void LLResetFocusGracePeriod(void) {
+    LLFocusGraceUntil = CACurrentMediaTime() + LLStartupGrace;
+    LLLimitSince = 0;
+}
+
 void LLStartFocusPolling(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ LLStartFocusPolling(); });
@@ -242,7 +250,9 @@ void LLStartFocusPolling(void) {
     if (LLFocusTimer != nil) {
         return;
     }
+    LLResetFocusGracePeriod();
     LLFocusTimer = [NSTimer timerWithTimeInterval:LLFocusPollInterval repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
         LLFocusTick();
     }];
     [[NSRunLoop mainRunLoop] addTimer:LLFocusTimer forMode:NSRunLoopCommonModes];
@@ -268,13 +278,10 @@ BOOL LLNearLimitShownState(void) {
 
 void LLInstallFocusHooks(void) {
     Class viewfinder = objc_getClass("CAMViewfinderViewController");
+    LLHook(viewfinder, @selector(_shouldHideFocusAndExposureLockBadgeForGraphConfiguration:), (IMP)HookedShouldHideFocusBadge, (IMP *)&OriginalShouldHideFocusBadge);
     LLHook(viewfinder, @selector(_updateFocusAndExposureLockBadgeAnimated:), (IMP)HookedUpdateFocusBadge, (IMP *)&OriginalUpdateFocusBadge);
-    LLHook(viewfinder, @selector(_focusAndExposureLockBadgeTypeForCurrentState), (IMP)HookedBadgeType, (IMP *)&OriginalBadgeType);
+    LLHook(viewfinder, @selector(_updateBadgeVisibilityAnimated:), (IMP)HookedUpdateBadgeVisibility, (IMP *)&OriginalUpdateBadgeVisibility);
 
     Class badge = objc_getClass("CAMFocusLockBadge");
     LLHook(badge, @selector(_updateText), (IMP)HookedBadgeUpdateText, (IMP *)&OriginalBadgeUpdateText);
-
-    Class tray = objc_getClass("CAMBadgeTray");
-    LLHook(tray, @selector(setVisibleBadges:), (IMP)HookedTraySetVisible, (IMP *)&OriginalTraySetVisible);
-    LLHook(tray, @selector(setVisibleBadges:animated:), (IMP)HookedTraySetVisibleAnimated, (IMP *)&OriginalTraySetVisibleAnimated);
 }

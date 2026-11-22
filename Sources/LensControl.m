@@ -198,14 +198,19 @@ void LLSetLensLocked(BOOL locked, BOOL fromUser) {
 #pragma mark - Macro button
 
 static BOOL HookedShouldShowMacroButton(id self, SEL _cmd, id graphConfiguration) {
+    (void)self;
+    (void)_cmd;
+    (void)graphConfiguration;
     return NO;
 }
 
 static void HookedMacroSetHidden(UIView *self, SEL _cmd, BOOL hidden) {
+    (void)hidden;
     OriginalMacroSetHidden(self, _cmd, YES);
 }
 
 static void HookedMacroSetAlpha(UIView *self, SEL _cmd, CGFloat alpha) {
+    (void)alpha;
     OriginalMacroSetAlpha(self, _cmd, 0);
 }
 
@@ -221,6 +226,7 @@ static void HookedMacroLayout(UIView *self, SEL _cmd) {
 
 static void HookedWillEnterForeground(id self, SEL _cmd, id notification) {
     OriginalWillEnterForeground(self, _cmd, notification);
+    LLResetFocusGracePeriod();
     LLSetLensLocked(YES, NO);
 }
 
@@ -234,6 +240,7 @@ static void HookedDidChangeGraph(id self, SEL _cmd, id controller, id graph, id 
 static void HookedDidStartRunning(id self, SEL _cmd, id controller) {
     OriginalDidStartRunning(self, _cmd, controller);
     LLViewfinder = self;
+    LLResetFocusGracePeriod();
     LLApplyLensLockToCurrentDevice(@"running");
     LLEnsureSwipeVeto();
 }

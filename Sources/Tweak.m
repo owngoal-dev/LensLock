@@ -145,41 +145,52 @@ static void LLDebugSetPhysicalLensPosition(float position) {
 static void LLRegisterDebugNotifications(void) {
     int token;
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.toggle", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLSetLensLocked(!LLLensLocked, YES);
         LLShowToast(nil);
     });
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.state", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLLogState();
         os_log(LLLog(), "focus near %d shown %d", LLNearLimitState(), LLNearLimitShownState());
     });
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.near", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLDebugSetPhysicalLensPosition(0.0f);
     });
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.far", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLDebugSetPhysicalLensPosition(0.8f);
     });
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.reset", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLCall(LLObj(LLViewfinder, @selector(_captureController)), @selector(resetFocusAndExposure));
     });
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.toast", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLShowToast(nil);
     });
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.hint.on", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLDebugSetNearLimit(1);
     });
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.hint.off", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLDebugSetNearLimit(0);
     });
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.hint.auto", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLDebugSetNearLimit(-1);
     });
     notify_register_dispatch(APELIN_PACKAGE_ID "/debug.icons", &token, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
         LLRefreshZoomLockIndicators(YES);
     });
     // Darwin notifications posted from a shell do not reach the app's
     // namespace on this device, so the state is also logged periodically
     // while the camera is in front.
     [NSTimer scheduledTimerWithTimeInterval:5.0 repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
         if (LLViewfinder != nil && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
             LLLogState();
             os_log(LLLog(), "focus near %d shown %d", LLNearLimitState(), LLNearLimitShownState());
@@ -187,6 +198,7 @@ static void LLRegisterDebugNotifications(void) {
     }];
     // Every second, to the trace file only: enough to follow a focus hunt.
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
         if (LLViewfinder != nil && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
             AVCaptureDevice *virtualDevice = LLObj(LLObj(LLObj(LLViewfinder, @selector(_captureController)), @selector(_captureEngine)), @selector(currentCameraDevice));
             AVCaptureDevice *lensDevice = virtualDevice;
@@ -226,12 +238,14 @@ __attribute__((constructor)) static void TweakInitialize(void) {
                         object:nil
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification *note) {
+        (void)note;
         LLSetLensLocked(YES, NO);
     }];
     [center addObserverForName:UIApplicationDidEnterBackgroundNotification
                         object:nil
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification *note) {
+        (void)note;
         LLSetLensLocked(YES, NO);
     }];
 #if APELIN_CONFIGURATION_DEBUG
