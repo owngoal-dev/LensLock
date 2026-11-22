@@ -1,12 +1,13 @@
 // LensLock: the yellow AE/AF lock badge doubles as the "closest focus" hint.
 //
-// The camera exposes no subject distance, only each lens's lensPosition (0.0 at
-// its closest focusing distance, 1.0 at infinity) and minimumFocusDistance. The
-// active lens has reached its limit (20 mm ultra wide, 200 mm wide, 600 mm
-// telephoto on this device) when autofocus has settled and lensPosition sits at
-// 0. While that holds, the focus lock badge shows our text instead of the
-// system's, through the badge tray's own visibility mask, so it is laid out
-// like any other badge; recording suspends the hint.
+// The camera exposes no subject distance, only the lensPosition of the virtual
+// camera device (0.0 at the active lens's closest focusing distance, 1.0 at
+// infinity) and each lens's minimumFocusDistance. The active lens has reached
+// its limit (20 mm ultra wide, 200 mm wide, 600 mm telephoto on this device)
+// when autofocus has settled and lensPosition sits at 0. While that holds, the
+// focus lock badge shows our text instead of the system's, through the badge
+// tray's own visibility mask, so it is laid out like any other badge; recording
+// suspends the hint.
 #import "LensLock.h"
 
 static const float LLLensLimitPosition = 0.03;           // lensPosition at or below this is the near stop
@@ -176,12 +177,15 @@ static void LLFocusTick(void) {
     if (@available(iOS 15.0, *)) {
         device = device.activePrimaryConstituentDevice ?: device;
     }
+    // lensPosition and isAdjustingFocus are live only on the virtual device;
+    // the constituent device object keeps reporting its values from the day it
+    // was made (position 1.0, not adjusting).
     BOOL limited = NO;
     float position = -1;
     BOOL adjusting = NO;
-    if (device != nil && !LLBool(viewfinder, @selector(isRecording))) {
-        position = device.lensPosition;
-        adjusting = device.isAdjustingFocus;
+    if (virtualDevice != nil && !LLBool(viewfinder, @selector(isRecording))) {
+        position = virtualDevice.lensPosition;
+        adjusting = virtualDevice.isAdjustingFocus;
         limited = position <= LLLensLimitPosition && !adjusting;
     }
 #if APELIN_CONFIGURATION_DEBUG

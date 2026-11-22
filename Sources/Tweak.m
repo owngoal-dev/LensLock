@@ -69,6 +69,13 @@ void LLDebugTrace(NSString *format, ...) {
 
 // Debug builds only: Darwin notifications to drive and inspect the tweak
 // without touching the screen.
+static void LLTraceLens(AVCaptureDevice *virtualDevice, AVCaptureDevice *lensDevice) {
+    LLDebugTrace(@"lens %@ vpos %.3f vadj %d pos %.3f adj %d zoom %.2f focus %ld near %d shown %d locked %d recording %d",
+                 lensDevice.deviceType ?: @"-", virtualDevice.lensPosition, virtualDevice.isAdjustingFocus,
+                 lensDevice.lensPosition, lensDevice.isAdjustingFocus, virtualDevice.videoZoomFactor, (long)virtualDevice.focusMode,
+                 LLNearLimitState(), LLNearLimitShownState(), LLLensLocked, LLBool(LLViewfinder, @selector(isRecording)));
+}
+
 static void LLLogState(void) {
     id engine = LLObj(LLObj(LLViewfinder, @selector(_captureController)), @selector(_captureEngine));
     AVCaptureDevice *device = LLObj(engine, @selector(currentCameraDevice));
@@ -92,9 +99,7 @@ static void LLLogState(void) {
     if (@available(iOS 15.0, *)) {
         traceDevice = traceDevice.activePrimaryConstituentDevice ?: traceDevice;
     }
-    LLDebugTrace(@"state %@ pos %.3f adj %d zoom %.2f near %d shown %d locked %d recording %d", traceDevice.deviceType ?: @"-",
-                 traceDevice.lensPosition, traceDevice.isAdjustingFocus, virtualDevice.videoZoomFactor, LLNearLimitState(),
-                 LLNearLimitShownState(), LLLensLocked, LLBool(LLViewfinder, @selector(isRecording)));
+    LLTraceLens(virtualDevice, traceDevice);
     id fullscreenViewfinder = LLObj(LLViewfinder, @selector(_fullscreenViewfinder));
     id tray = LLObj(fullscreenViewfinder, @selector(badgeTray));
     UIView *zoomControl = LLObj(LLViewfinder, @selector(_zoomControl));
@@ -178,6 +183,19 @@ static void LLRegisterDebugNotifications(void) {
         if (LLViewfinder != nil && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
             LLLogState();
             os_log(LLLog(), "focus near %d shown %d", LLNearLimitState(), LLNearLimitShownState());
+        }
+    }];
+    // Every second, to the trace file only: enough to follow a focus hunt.
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        if (LLViewfinder != nil && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+            AVCaptureDevice *virtualDevice = LLObj(LLObj(LLObj(LLViewfinder, @selector(_captureController)), @selector(_captureEngine)), @selector(currentCameraDevice));
+            AVCaptureDevice *lensDevice = virtualDevice;
+            if (@available(iOS 15.0, *)) {
+                lensDevice = lensDevice.activePrimaryConstituentDevice ?: lensDevice;
+            }
+            if (virtualDevice != nil) {
+                LLTraceLens(virtualDevice, lensDevice);
+            }
         }
     }];
 }
