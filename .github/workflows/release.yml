@@ -207,9 +207,8 @@ jobs:
           set -euo pipefail
           sha256sum -c SHA256SUMS
           tag="v$VERSION"
-          subject="$(git log --reverse --format=%s -F --pickaxe-regex \
-            -e "\"version\": \"$VERSION\"" -- apelin-project.json | head -n1)"
-          [ -n "$subject" ] || subject="$(git show -s --format=%s "$SHA")"
+          subject="$(git -C .. log --reverse --format=%s -S "\"version\": \"$VERSION\"" -- apelin-project.json | head -n1 || true)"
+          [ -n "$subject" ] || subject="$(git -C .. show -s --format=%s "$SHA")"
           {
             echo "$subject"
             echo
