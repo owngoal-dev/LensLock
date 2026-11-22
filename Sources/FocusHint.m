@@ -171,7 +171,8 @@ static void LLFocusTick(void) {
     if (engine != nil) {
         LLCaptureEngine = engine;
     }
-    AVCaptureDevice *device = LLObj(engine, @selector(currentCameraDevice));
+    AVCaptureDevice *virtualDevice = LLObj(engine, @selector(currentCameraDevice));
+    AVCaptureDevice *device = virtualDevice;
     if (@available(iOS 15.0, *)) {
         device = device.activePrimaryConstituentDevice ?: device;
     }
@@ -197,7 +198,7 @@ if (valid != lastValid || fabsf(position - lastPosition) > 0.01 || adjusting != 
     os_log(LLLog(), "focus tick %{public}@ position %.3f adjusting %d minDistance %ld",
            device.deviceType ?: @"-", position, adjusting, device ? LLLong(device, @selector(minimumFocusDistance)) : 0L);
     LLDebugTrace(@"tick %@ pos %.3f adj %d zoom %.2f recording %d", device.deviceType ?: @"-", position, adjusting,
-                 [LLObj(device, @selector(videoZoomFactor)) floatValue], LLBool(viewfinder, @selector(isRecording)));
+                 virtualDevice.videoZoomFactor, LLBool(viewfinder, @selector(isRecording)));
 }
 #endif
     CFTimeInterval now = CACurrentMediaTime();

@@ -43,6 +43,7 @@ void LLDebugTrace(NSString *format, ...) {
         if ([fm attributesOfItemAtPath:path error:nil].fileSize > 512 * 1024) {
             [fm removeItemAtPath:path error:nil];
         }
+        os_log(LLLog(), "trace file %{public}@ (tmp %{public}@)", path, NSTemporaryDirectory());
     });
     va_list args;
     va_start(args, format);
@@ -52,6 +53,14 @@ void LLDebugTrace(NSString *format, ...) {
         [NSFileManager.defaultManager createFileAtPath:path contents:nil attributes:nil];
     }
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (handle == nil) {
+        static BOOL reported = NO;
+        if (!reported) {
+            reported = YES;
+            os_log_error(LLLog(), "trace file not writable at %{public}@", path);
+        }
+        return;
+    }
     [handle seekToEndOfFile];
     NSString *out = [NSString stringWithFormat:@"%@ %@\n", [formatter stringFromDate:NSDate.date], line];
     [handle writeData:[out dataUsingEncoding:NSUTF8StringEncoding]];
