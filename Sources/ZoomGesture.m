@@ -318,6 +318,12 @@ static BOOL HookedContinueTracking(UIView *self, SEL _cmd, UITouch *touch, UIEve
                 os_log(LLLog(), "push decided %ld dial %d", (long)LLPushState, LLZoomDialShowing(self));
             } else if (fabs(sideways) > LLPushDecideDistance || up < -LLPushDecideDistance) {
                 LLPushState = LLPushModePassthrough;
+            } else {
+                // Undecided: the camera's tracking is held back, so its own
+                // swipe-up reveal of the zoom dial cannot start under a push
+                // that is still being told apart from a sideways drag. A press
+                // without movement still reaches the camera's long-press path.
+                return YES;
             }
         }
         if (LLPushState == LLPushModeActive) {
@@ -347,6 +353,26 @@ static void HookedCancelTracking(UIView *self, SEL _cmd, UIEvent *event) {
     LLPushState = LLPushModeNone;
     LLPushControl = nil;
     OriginalCancelTracking(self, _cmd, event);
+}
+
+// The dial may not appear under a push in progress: only a sideways drag or a
+// press and hold opens it, so the two gestures never both fire.
+static void (*OriginalZoomShowDial)(id, SEL, BOOL, long);
+static void (*OriginalZoomShowDialDelayed)(id, SEL, BOOL, long, double);
+
+static void HookedZoomShowDial(id self, SEL _cmd, BOOL show, long duration) {
+    if (show && self == LLPushControl && LLPushState == LLPushModeActive) {
+        os_log(LLLog(), "zoom dial reveal refused during push");
+        return;
+    }
+    OriginalZoomShowDial(self, _cmd, show, duration);
+}
+
+static void HookedZoomShowDialDelayed(id self, SEL _cmd, BOOL show, long duration, double delay) {
+    if (show && self == LLPushControl && LLPushState == LLPushModeActive) {
+        return;
+    }
+    OriginalZoomShowDialDelayed(self, _cmd, show, duration, delay);
 }
 
 static void HookedZoomLayout(UIView *self, SEL _cmd) {
@@ -578,6 +604,8 @@ void LLInstallZoomHooks(void) {
     LLHook(zoom, @selector(continueTrackingWithTouch:withEvent:), (IMP)HookedContinueTracking, (IMP *)&OriginalContinueTracking);
     LLHook(zoom, @selector(endTrackingWithTouch:withEvent:), (IMP)HookedEndTracking, (IMP *)&OriginalEndTracking);
     LLHook(zoom, @selector(cancelTrackingWithEvent:), (IMP)HookedCancelTracking, (IMP *)&OriginalCancelTracking);
+    LLHook(zoom, @selector(_setShouldShowZoomDial:animationDuration:), (IMP)HookedZoomShowDial, (IMP *)&OriginalZoomShowDial);
+    LLHook(zoom, @selector(_setShouldShowZoomDial:animationDuration:afterDelay:), (IMP)HookedZoomShowDialDelayed, (IMP *)&OriginalZoomShowDialDelayed);
     LLHook(zoom, @selector(layoutSubviews), (IMP)HookedZoomLayout, (IMP *)&OriginalZoomLayout);
     LLHook(zoom, @selector(setOrientation:animated:), (IMP)HookedZoomSetOrientation, (IMP *)&OriginalZoomSetOrientation);
 

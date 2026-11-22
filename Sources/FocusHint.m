@@ -22,6 +22,8 @@ static unsigned long LLNearBadgeBit;
 static CFTimeInterval LLLimitSince;
 static NSTimer *LLFocusTimer;
 
+static long (*OriginalBadgeType)(id, SEL);
+
 #pragma mark - Badge tray
 
 static id LLBadgeTray(UIViewController *viewfinder) {
@@ -66,7 +68,7 @@ static NSString *LLNearBadgeText(void) {
 static void LLApplyNearBadge(UIViewController *viewfinder, BOOL animated) {
     UIView *badge = LLCurrentFocusLockBadge(viewfinder);
     id tray = LLBadgeTray(viewfinder);
-    BOOL systemShowing = LLLong(viewfinder, @selector(_focusAndExposureLockBadgeTypeForCurrentState)) != 0;
+    BOOL systemShowing = OriginalBadgeType != NULL && OriginalBadgeType(viewfinder, @selector(_focusAndExposureLockBadgeTypeForCurrentState)) != 0;
     BOOL want = LLNearLimit && !systemShowing && badge != nil && !LLBool(viewfinder, @selector(isRecording));
     if (want) {
         if (!LLNearLimitShown) {
@@ -113,6 +115,22 @@ static void HookedUpdateFocusBadge(UIViewController *self, SEL _cmd, BOOL animat
     LLNearLimitShown = NO;
     OriginalUpdateFocusBadge(self, _cmd, animated);
     LLApplyNearBadge(self, animated);
+}
+
+// The camera makes the badge only the first time it has something to say, so
+// while the lens rests at its near stop the state reads as a full AE/AF lock:
+// the camera then creates, lays out and shows its own badge, whose text ours
+// replaces (HookedBadgeUpdateText). The type is only a key for that text; it
+// is replaced before the badge is seen.
+static const long LLNearBadgeType = 3;
+static long (*OriginalBadgeType)(id, SEL);
+
+static long HookedBadgeType(id self, SEL _cmd) {
+    long type = OriginalBadgeType(self, _cmd);
+    if (type == 0 && LLNearLimit) {
+        return LLNearBadgeType;
+    }
+    return type;
 }
 
 static void (*OriginalBadgeUpdateText)(id, SEL);
@@ -251,6 +269,7 @@ BOOL LLNearLimitShownState(void) {
 void LLInstallFocusHooks(void) {
     Class viewfinder = objc_getClass("CAMViewfinderViewController");
     LLHook(viewfinder, @selector(_updateFocusAndExposureLockBadgeAnimated:), (IMP)HookedUpdateFocusBadge, (IMP *)&OriginalUpdateFocusBadge);
+    LLHook(viewfinder, @selector(_focusAndExposureLockBadgeTypeForCurrentState), (IMP)HookedBadgeType, (IMP *)&OriginalBadgeType);
 
     Class badge = objc_getClass("CAMFocusLockBadge");
     LLHook(badge, @selector(_updateText), (IMP)HookedBadgeUpdateText, (IMP *)&OriginalBadgeUpdateText);
