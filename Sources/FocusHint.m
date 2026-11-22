@@ -174,10 +174,26 @@ static void LLFocusTick(void) {
     }
     BOOL limited = NO;
     float position = -1;
+    BOOL adjusting = NO;
     if (device != nil && !LLBool(viewfinder, @selector(isRecording))) {
         position = device.lensPosition;
-        limited = position <= LLLensLimitPosition && !device.isAdjustingFocus;
+        adjusting = device.isAdjustingFocus;
+        limited = position <= LLLensLimitPosition && !adjusting;
     }
+#if APELIN_CONFIGURATION_DEBUG
+    // Debug builds: every change of the lens position or AF state, so a hunt is visible.
+    static float lastPosition = -2;
+    static BOOL lastAdjusting = NO;
+    static BOOL lastValid = NO;
+    BOOL valid = device != nil;
+    if (valid != lastValid || fabsf(position - lastPosition) > 0.01 || adjusting != lastAdjusting) {
+        lastPosition = position;
+        lastAdjusting = adjusting;
+        lastValid = valid;
+        os_log(LLLog(), "focus tick %{public}@ position %.3f adjusting %d minDistance %ld",
+               device.deviceType ?: @"-", position, adjusting, device ? LLLong(device, @selector(minimumFocusDistance)) : 0L);
+    }
+#endif
     CFTimeInterval now = CACurrentMediaTime();
     if (limited) {
         if (LLLimitSince == 0) {

@@ -38,12 +38,12 @@ static void LLLogState(void) {
     UIView *fullscreen = LLObj(LLViewfinder, @selector(_fullscreenViewfinder));
     id macro = LLObj(fullscreen ?: LLObj(LLViewfinder, @selector(viewfinderView)), @selector(autoMacroButton));
     if (@available(iOS 15.0, *)) {
-        os_log(LLLog(), "state locked %d switchable %d device %{public}@ active %{public}@ behavior %ld conditions %lu fallback %lu zoom %.2f lens %.3f macroButton %{public}s badge %{public}@ alpha %.2f zoomFrame %{public}@ clips %d",
+        os_log(LLLog(), "state locked %d switchable %d device %{public}@ active %{public}@ behavior %ld conditions %lu fallback %lu zoom %.2f lens %.3f adj %d macroButton %{public}s badge %{public}@ alpha %.2f zoomFrame %{public}@ clips %d",
                LLLensLocked, LLDeviceSwitchable, device.deviceType, device.activePrimaryConstituentDevice.deviceType ?: @"-",
                (long)device.primaryConstituentDeviceSwitchingBehavior,
                (unsigned long)device.primaryConstituentDeviceRestrictedSwitchingBehaviorConditions,
                (unsigned long)device.fallbackPrimaryConstituentDevices.count, device.videoZoomFactor,
-               (device.activePrimaryConstituentDevice ?: device).lensPosition,
+               (device.activePrimaryConstituentDevice ?: device).lensPosition, (device.activePrimaryConstituentDevice ?: device).isAdjustingFocus,
                macro == nil ? "none" : (((UIView *)macro).hidden || ((UIView *)macro).alpha < 0.01 || ((UIView *)macro).window == nil ? "hidden" : "VISIBLE"),
                LLObj(badge, @selector(_text)) ?: @"-", badge ? badge.alpha : -1.0,
                zoom ? NSStringFromCGRect(zoom.frame) : @"-", zoom.clipsToBounds);
