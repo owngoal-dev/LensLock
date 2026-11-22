@@ -109,7 +109,7 @@
     "id": "wiki.qaq.lenslock",
     "name": "LensLock",
     "version": "0.1.0",
-    "description": "锁定相机镜头：只按所选倍率切换物理镜头，关闭自动微距并移除小花按钮；在倍率条上推即可切换锁定；对焦到最近距离时提示可能失焦。",
+    "description": "Locks the iOS Camera to the physical lens for the chosen zoom factor, disables auto-macro, and warns when too close to focus.",
     "icon": "https://owngoal-dev.github.io/Apelin/icons/wiki.qaq.apelin.dev.tweak.png",
     "author": "Lakr233 <git@qaq.wiki>",
     "section": "Tweaks",

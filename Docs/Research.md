@@ -1,6 +1,6 @@
 # LensLock 调研报告
 
-> 记录为 LensLock（系统相机 `com.apple.camera` 的越狱插件）做运行时调研得到的结论与实现决策。
+> 记录为 LensLock（系统相机 `com.apple.camera` 的 custom firmware 插件）做运行时调研得到的结论与实现决策。
 > 设备：iPhone 15 Pro（`iPhone16,1`，iOS 17.3.1，roothide）。调研方式：`icli probe` 加载框架后用
 > `_methodDescription()` 导出类信息，转储文件在 `~/Library/Caches/ll_*.txt`（不在项目里）。
 
