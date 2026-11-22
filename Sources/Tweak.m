@@ -28,6 +28,36 @@ BOOL LLHook(Class cls, SEL sel, IMP replacement, IMP *original) {
 }
 
 #if APELIN_CONFIGURATION_DEBUG
+// Appends a timestamped line to lenslock-trace.log in the app's tmp directory,
+// so a focus hunt can be read back after the fact instead of only while the
+// log is listened to. The file starts over once it passes 512 KB.
+void LLDebugTrace(NSString *format, ...) {
+    static NSString *path;
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"lenslock-trace.log"];
+        formatter = [NSDateFormatter new];
+        formatter.dateFormat = @"HH:mm:ss.SSS";
+        NSFileManager *fm = NSFileManager.defaultManager;
+        if ([fm attributesOfItemAtPath:path error:nil].fileSize > 512 * 1024) {
+            [fm removeItemAtPath:path error:nil];
+        }
+    });
+    va_list args;
+    va_start(args, format);
+    NSString *line = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) {
+        [NSFileManager.defaultManager createFileAtPath:path contents:nil attributes:nil];
+    }
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    [handle seekToEndOfFile];
+    NSString *out = [NSString stringWithFormat:@"%@ %@\n", [formatter stringFromDate:NSDate.date], line];
+    [handle writeData:[out dataUsingEncoding:NSUTF8StringEncoding]];
+    [handle closeFile];
+}
+
 // Debug builds only: Darwin notifications to drive and inspect the tweak
 // without touching the screen.
 static void LLLogState(void) {
@@ -48,6 +78,14 @@ static void LLLogState(void) {
                LLObj(badge, @selector(_text)) ?: @"-", badge ? badge.alpha : -1.0,
                zoom ? NSStringFromCGRect(zoom.frame) : @"-", zoom.clipsToBounds);
     }
+    AVCaptureDevice *virtualDevice = LLObj(LLObj(LLObj(LLViewfinder, @selector(_captureController)), @selector(_captureEngine)), @selector(currentCameraDevice));
+    AVCaptureDevice *traceDevice = virtualDevice;
+    if (@available(iOS 15.0, *)) {
+        traceDevice = traceDevice.activePrimaryConstituentDevice ?: traceDevice;
+    }
+    LLDebugTrace(@"state %@ pos %.3f adj %d zoom %.2f near %d shown %d locked %d recording %d", traceDevice.deviceType ?: @"-",
+                 traceDevice.lensPosition, traceDevice.isAdjustingFocus, virtualDevice.videoZoomFactor, LLNearLimitState(),
+                 LLNearLimitShownState(), LLLensLocked, LLBool(LLViewfinder, @selector(isRecording)));
     id fullscreenViewfinder = LLObj(LLViewfinder, @selector(_fullscreenViewfinder));
     id tray = LLObj(fullscreenViewfinder, @selector(badgeTray));
     UIView *zoomControl = LLObj(LLViewfinder, @selector(_zoomControl));

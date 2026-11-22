@@ -149,6 +149,9 @@ static void LLSetNearLimit(BOOL near, AVCaptureDevice *device, float position) {
         return;
     }
     LLNearLimit = near;
+#if APELIN_CONFIGURATION_DEBUG
+    LLDebugTrace(@"near-limit %@ device %@ pos %.3f", near ? @"on" : @"off", device.deviceType ?: @"-", position);
+#endif
     os_log(LLLog(), "focus near-limit %{public}s lens %{public}@ position %.3f minDistance %ld",
            near ? "on" : "off", device.deviceType ?: @"-", position,
            device ? LLLong(device, @selector(minimumFocusDistance)) : 0L);
@@ -181,18 +184,21 @@ static void LLFocusTick(void) {
         limited = position <= LLLensLimitPosition && !adjusting;
     }
 #if APELIN_CONFIGURATION_DEBUG
-    // Debug builds: every change of the lens position or AF state, so a hunt is visible.
-    static float lastPosition = -2;
-    static BOOL lastAdjusting = NO;
-    static BOOL lastValid = NO;
-    BOOL valid = device != nil;
-    if (valid != lastValid || fabsf(position - lastPosition) > 0.01 || adjusting != lastAdjusting) {
-        lastPosition = position;
-        lastAdjusting = adjusting;
-        lastValid = valid;
-        os_log(LLLog(), "focus tick %{public}@ position %.3f adjusting %d minDistance %ld",
-               device.deviceType ?: @"-", position, adjusting, device ? LLLong(device, @selector(minimumFocusDistance)) : 0L);
-    }
+// Debug builds: every change of the lens position or AF state is traced, so a
+// hunt can be read back after the fact.
+static float lastPosition = -2;
+static BOOL lastAdjusting = NO;
+static BOOL lastValid = NO;
+BOOL valid = device != nil;
+if (valid != lastValid || fabsf(position - lastPosition) > 0.01 || adjusting != lastAdjusting) {
+    lastPosition = position;
+    lastAdjusting = adjusting;
+    lastValid = valid;
+    os_log(LLLog(), "focus tick %{public}@ position %.3f adjusting %d minDistance %ld",
+           device.deviceType ?: @"-", position, adjusting, device ? LLLong(device, @selector(minimumFocusDistance)) : 0L);
+    LLDebugTrace(@"tick %@ pos %.3f adj %d zoom %.2f recording %d", device.deviceType ?: @"-", position, adjusting,
+                 [LLObj(device, @selector(videoZoomFactor)) floatValue], LLBool(viewfinder, @selector(isRecording)));
+}
 #endif
     CFTimeInterval now = CACurrentMediaTime();
     if (limited) {

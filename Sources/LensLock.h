@@ -48,6 +48,10 @@ BOOL LLNearLimitState(void);
 BOOL LLNearLimitShownState(void);
 // Debug: where the lock icon stands for a zoom control.
 NSString *LLDescribeLockIcon(UIView *control);
+// Debug builds: appends a timestamped line to lenslock-trace.log in the app's tmp directory.
+#if APELIN_CONFIGURATION_DEBUG
+void LLDebugTrace(NSString *format, ...);
+#endif
 
 // Hook installation that logs a missing class or selector instead of failing.
 BOOL LLHook(Class cls, SEL sel, IMP replacement, IMP *original);
