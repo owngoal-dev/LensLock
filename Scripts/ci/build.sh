@@ -59,6 +59,14 @@ common=(-isysroot "$sdk" "-mios-version-min=$deployment_target" -O2 -Wall -Wextr
 rm -rf "$out"
 mkdir -p "$out"
 
+work=""
+cleanup() {
+  if [ -n "${work:-}" ] && [ -d "$work" ]; then
+    rm -rf -- "${work:?}"
+  fi
+}
+trap cleanup EXIT
+
 for bootstrap in roothide rootless; do
   case "$bootstrap" in
     roothide)
@@ -100,7 +108,7 @@ for bootstrap in roothide rootless; do
   codesign --force --sign - "$dylib"
 
   tree="$work/tree"
-  dynamic="$tree/Library/MobileSubstrate/DynamicLibraries"
+  dynamic="$tree$prefix/Library/MobileSubstrate/DynamicLibraries"
   mkdir -p "$tree/DEBIAN" "$dynamic"
   cp "$dylib" "$dynamic/$product.dylib"
   chmod 0755 "$dynamic/$product.dylib"
@@ -155,5 +163,6 @@ for bootstrap in roothide rootless; do
     dpkg-deb --root-owner-group -b "$tree" "$deb"
     echo "built $deb"
   fi
-  rm -rf "$work"
+  rm -rf -- "${work:?}"
+  work=""
 done
