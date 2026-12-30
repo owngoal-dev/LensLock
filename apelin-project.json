@@ -108,7 +108,7 @@
   "package": {
     "id": "wiki.qaq.lenslock",
     "name": "LensLock",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "Locks the iOS Camera to the physical lens for the chosen zoom factor, disables auto-macro, and warns when too close to focus.",
     "icon": "https://owngoal-dev.github.io/Apelin/icons/wiki.qaq.apelin.dev.tweak.png",
     "author": "Lakr233 <git@qaq.wiki>",
